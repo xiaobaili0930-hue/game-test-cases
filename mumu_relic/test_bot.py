@@ -113,6 +113,24 @@ class Decisions(unittest.TestCase):
         with patch('bot.time.sleep'), patch('builtins.print'):
             wait_for_resume(lambda: next(keys))
 
+    def test_missing_fight_label_uses_boss_anchors(self):
+        rows = [
+            ('攀岩臭臭挡住了去路！', .8754789883440192, .4877777778, .5809375),
+            ('撤离', .6478784481684366, .2583333333, .775625),
+            ('失败会损失部分宝藏', .8947973191738129, .7227777778, .8071875),
+            ('我方胜率', .7977122306823731, .6233333333, .8703125),
+            ('30% + 5%', .7617365717887878, .7961111111, .8678125),
+        ]
+        result = decide(rows)
+        self.assertEqual(result[:2], ('战斗', 30))
+        self.assertAlmostEqual(result[2], .7227777778)
+        self.assertEqual(result[3], .775625)
+        self.assertIsNone(decide(rows[1:]))
+        self.assertIsNone(decide([r for r in rows if '失败会损失' not in r[0]]))
+        self.assertIsNone(decide(rows[:-1]))
+        rows[-1] = ('29% + 8%', .76, .7961111111, .8678125)
+        self.assertEqual(decide(rows)[:2], ('撤离', 29))
+
     def test_home(self):
         self.assertEqual(decide([('遗迹探险',.794,.5,.04),
                                  ('万去探险!',.608,.553,.854)])[0], '去探险')
