@@ -10,7 +10,7 @@ import time
 import unicodedata
 from io import BytesIO
 
-BOT_VERSION = "1.3.0"
+BOT_VERSION = "1.3.1"
 GUI_COMMANDS = None
 GUI_STATUS = None
 GUI_STOP = threading.Event()
@@ -80,6 +80,23 @@ def decide(rows):
 
     fight = button('战斗', 0.55, 0.95)
     leave = button('撤离', 0.05, 0.45)
+    # The stylized fight label can disappear from OCR. Use independent
+    # Boss-page anchors, with the visible left button providing button height.
+    if fight is None and leave is not None:
+        boss_banner = any(
+            '挡住了去路' in text.replace(' ', '') and score >= 0.65
+            and 0.25 < x < 0.75 and 0.50 < y < 0.65
+            for text, score, x, y in rows
+        )
+        fight_details = [
+            r for r in rows
+            if '失败会损失部分宝藏' in r[0].replace(' ', '')
+            and r[1] >= 0.75 and 0.55 < r[2] < 0.95
+            and 0.01 < r[3] - leave[3] < 0.065
+        ]
+        if boss_banner and len(fight_details) == 1:
+            detail = fight_details[0]
+            fight = ('战斗', detail[1], detail[2], leave[3])
     boss_hint = any('胜率' in r[0] or r[0].strip() in ('战斗', '撤离')
                     for r in rows if r[3] > 0.5)
     if fight and leave:
@@ -352,7 +369,7 @@ def run_floating():
     GUI_COMMANDS, GUI_STATUS = queue.Queue(), queue.Queue()
     GUI_STOP.clear()
     root = tk.Tk()
-    root.title('遗迹探险 1.3.0 · 启动中')
+    root.title(f'遗迹探险 {BOT_VERSION} · 启动中')
     root.attributes('-topmost', True)
     root.resizable(False, False)
     root.configure(bg='#202736')
@@ -411,7 +428,7 @@ def run_floating():
         while not GUI_STATUS.empty():
             status = GUI_STATUS.get_nowait()
             if not closing:
-                root.title('遗迹探险 1.3.0 · ' + status)
+                root.title(f'遗迹探险 {BOT_VERSION} · ' + status)
         if not errors.empty() and not closing:
             details = errors.get_nowait()
             messagebox.showerror('运行失败',
