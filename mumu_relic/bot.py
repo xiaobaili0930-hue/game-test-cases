@@ -1,4 +1,7 @@
 import argparse
+import sys
+import queue
+import threading
 import json
 from pathlib import Path
 import re
@@ -7,7 +10,16 @@ import time
 import unicodedata
 from io import BytesIO
 
-BOT_VERSION = "1.2.0"
+BOT_VERSION = "1.3.0"
+GUI_COMMANDS = None
+GUI_STATUS = None
+GUI_STOP = threading.Event()
+
+
+def report_state(state):
+    if GUI_STATUS is not None:
+        GUI_STATUS.put(state)
+
 
 
 
@@ -146,6 +158,13 @@ def image_forward_action(rows, image):
 
 
 def read_console_key():
+    if GUI_STOP.is_set():
+        raise KeyboardInterrupt
+    if GUI_COMMANDS is not None:
+        try:
+            return GUI_COMMANDS.get_nowait()
+        except queue.Empty:
+            return ''
     # Windows console input; does not require Enter.
     try:
         import msvcrt
@@ -158,9 +177,11 @@ def read_console_key():
 
 def wait_for_resume(read_key=None):
     read_key = read_key or read_console_key
-    print('已暂停。可手动处理游戏画面；点击本窗口，按 R 继续。Ctrl+C 退出。', flush=True)
+    report_state('已暂停')
+    print('已暂停。点击悬浮窗的继续，或在控制台按 R。', flush=True)
     while True:
         if read_key() == 'r':
+            report_state('运行中')
             print('已继续，将重新截图并确认后再点击。', flush=True)
             return
         time.sleep(0.05)
@@ -190,6 +211,8 @@ def main():
     parser.add_argument("--adb", required=True)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--console", action="store_true", help="不显示悬浮控制窗")
+    parser.add_argument("--floating", action="store_true", help="显示悬浮控制窗")
     args = parser.parse_args()
 
     if not re.fullmatch(r"127\.0\.0\.1:\d{1,5}", args.serial):
@@ -201,6 +224,7 @@ def main():
             check=True,
             capture_output=True,
             timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout
 
     adb("connect", args.serial)
@@ -222,6 +246,7 @@ def main():
     )
     print("请打开游戏竖屏探险主页。P 暂停，R 继续，Ctrl+C 退出（按键前先点击本窗口）。", flush=True)
 
+    report_state("运行中" if args.run else "试运行")
     try:
         while True:
             if wait_with_controls():
@@ -319,9 +344,100 @@ def main():
         print("\n已停止", flush=True)
 
 
+def run_floating():
+    """Keep all Tk calls on the main thread; the bot runs in one worker."""
+    import tkinter as tk
+    from tkinter import messagebox
+    global GUI_COMMANDS, GUI_STATUS
+    GUI_COMMANDS, GUI_STATUS = queue.Queue(), queue.Queue()
+    GUI_STOP.clear()
+    root = tk.Tk()
+    root.title('遗迹探险 1.3.0 · 启动中')
+    root.attributes('-topmost', True)
+    root.resizable(False, False)
+    root.configure(bg='#202736')
+    root.geometry('300x66+40+120')
+    finished = threading.Event()
+    closing = False
+    errors = queue.Queue()
+
+    def command(key):
+        if not finished.is_set() and not closing:
+            GUI_COMMANDS.put(key)
+
+    def close():
+        nonlocal closing
+        if closing:
+            return
+        closing = True
+        GUI_STOP.set()
+        root.title('遗迹探险 · 正在退出')
+        pause_button.configure(state='disabled')
+        resume_button.configure(state='disabled')
+        exit_button.configure(state='disabled')
+
+    pause_button = tk.Button(root, text='暂停', command=lambda: command('p'),
+                             bg='#f2ba4c', fg='#182030')
+    resume_button = tk.Button(root, text='继续', command=lambda: command('r'),
+                              bg='#53ce9a', fg='#182030')
+    exit_button = tk.Button(root, text='退出', command=close,
+                            bg='#e7737e', fg='#182030')
+    for i, button in enumerate((pause_button, resume_button, exit_button)):
+        button.configure(font=('Microsoft YaHei UI', 11), relief='flat',
+                         cursor='hand2', takefocus=False)
+        button.grid(row=0, column=i, padx=6, pady=13, sticky='nsew')
+        root.columnconfigure(i, weight=1)
+    root.protocol('WM_DELETE_WINDOW', close)
+
+    def worker():
+        try:
+            main()
+        except (KeyboardInterrupt, SystemExit):
+            pass
+        except Exception:
+            import traceback
+            details = traceback.format_exc()
+            try:
+                Path(__file__).resolve().with_name('bot_error.log').write_text(
+                    details, encoding='utf-8')
+            except OSError:
+                pass
+            errors.put(details)
+        finally:
+            finished.set()
+            report_state('已停止')
+
+    def refresh():
+        while not GUI_STATUS.empty():
+            status = GUI_STATUS.get_nowait()
+            if not closing:
+                root.title('遗迹探险 1.3.0 · ' + status)
+        if not errors.empty() and not closing:
+            details = errors.get_nowait()
+            messagebox.showerror('运行失败',
+                '已停止，错误记录在 bot_error.log。\n\n' + details[-1500:], parent=root)
+        if finished.is_set():
+            pause_button.configure(state='disabled')
+            resume_button.configure(state='disabled')
+            if closing:
+                root.destroy()
+                return
+        root.after(100, refresh)
+
+    threading.Thread(target=worker, daemon=True).start()
+    root.after(100, refresh)
+    try:
+        root.mainloop()
+    finally:
+        GUI_STOP.set()
+
+
 if __name__ == "__main__":
     try:
-        main()
+        if '--floating' in sys.argv or (sys.platform == 'win32' and '--console' not in sys.argv):
+            run_floating()
+        else:
+            main()
     except Exception:
         import traceback
         details = traceback.format_exc()
@@ -337,3 +453,4 @@ if __name__ == "__main__":
         except (EOFError, KeyboardInterrupt):
             pass
         raise SystemExit(1)
+
